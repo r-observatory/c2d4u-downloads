@@ -74,11 +74,11 @@ mk_parts <- function(dir, roster, rows, N, fetched_at = "2026-07-06 01:00:00") {
 # would mark every run.
 bf_merge <- function(d, roster, rows, N, io = fake_io(file.path(d, "pub")),
                      fetched_at = "2026-07-06 01:00:00", enumerated = roster,
-                     show_output = FALSE) {
+                     show_output = FALSE, dictionary = DICTIONARY_CSV) {
   mk_parts(file.path(d, "parts"), roster, rows, N, fetched_at)
   rp <- write_roster(file.path(d, ROSTER_FILE), enumerated)
   merge <- function() run_merge(io, file.path(d, "out"), file.path(d, "parts"), N = N,
-                                roster_path = rp)
+                                roster_path = rp, dictionary = dictionary)
   if (isTRUE(show_output)) return(merge())
   utils::capture.output(res <- merge())
   res

@@ -42,8 +42,12 @@ jobs:
             any::curl
             any::testthat
             any::withr
+            any::yaml
             github::r-observatory/robservatory@v0.1.0
       - name: Run unit tests
+        env:
+          # A missing description must not cost the month; test.yml fails on it.
+          SKIP_DICTIONARY_TEST: "true"
         run: Rscript tests/testthat.R
       - name: Run update script
         # Below the job's 350 minutes, so a run that overruns fails here and a

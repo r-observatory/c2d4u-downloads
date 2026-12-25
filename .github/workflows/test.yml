@@ -21,6 +21,8 @@ jobs:
             any::curl
             any::testthat
             any::withr
+            any::yaml
             github::r-observatory/robservatory@v0.1.0
+      # Without SKIP_DICTIONARY_TEST: a column without a description stops here.
       - name: Run unit tests
         run: Rscript tests/testthat.R
