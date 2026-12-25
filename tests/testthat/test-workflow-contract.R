@@ -91,11 +91,11 @@ test_that("backfill.yml's fetch and merge jobs agree on the shards and the roste
 })
 
 # Run backfill.R as the workflow does, from the repo root, with every proxy
-# pointed at a closed port and a fake gh first on PATH that answers
-# `release view` with "release not found".
+# pointed at a closed port and a fake gh first on PATH that knows no release.
 run_backfill_cli <- function(mode, env) {
   bin <- withr::local_tempdir()
-  writeLines(c("#!/bin/sh", 'echo "release not found" >&2', "exit 1"), file.path(bin, "gh"))
+  writeLines(c("#!/bin/sh", '[ "$1" = api ] && echo "HTTP/2.0 404 Not Found"',
+               'echo "release not found" >&2', "exit 1"), file.path(bin, "gh"))
   Sys.chmod(file.path(bin, "gh"), "0755")
   dead <- "http://127.0.0.1:9"
   env <- c(env, sprintf("%s=%s", c("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY",

@@ -878,18 +878,22 @@ run_reclassify <- function(io, out_dir, prev, roster, summed, t0, live_floor, bi
   list(publish = TRUE, changed_shards = changed, manifest = out)
 }
 
-# Whether the `current` release exists, from `gh release view`. gh exits 1
-# both when the release is missing and when it cannot answer (bad token,
-# network, API error); only the first prints "release not found". Reading any
-# failure as "no release" would let the backfill drop the published roster
-# from its enumerate and skip its check against the published history, so any
-# other failure is retried and then stops the run. `view` makes the gh call and
-# returns list(status, output).
-gh_release_exists <- function(view, tries = 3L, wait = 3) {
+# Whether the `current` release exists. A run that took a failed request for "no
+# release" would start over and publish over the history. gh is no help there: it
+# prints "release not found" also when only its first request failed. So the HTTP
+# status decides: 200 is yes, and 404 is no unless gh knows the release as a
+# draft. Anything else is asked again and then stops the run. `gh` takes the
+# arguments and returns list(status, output).
+gh_release_exists <- function(gh, repo = PUBLISH_REPO, tries = 3L, wait = 3) {
   for (i in seq_len(tries)) {
-    r <- view()
-    if (identical(r$status, 0L)) return(TRUE)
-    if (any(grepl("release not found", r$output, fixed = TRUE))) return(FALSE)
+    r <- gh(c("api", "-i", sprintf("repos/%s/releases/tags/current", repo)))
+    code <- regmatches(r$output, regexpr("(?<=^HTTP/\\d\\.\\d )\\d{3}", r$output, perl = TRUE))
+    if (identical(code, "200")) return(TRUE)
+    if (identical(code, "404")) {
+      v <- gh(c("release", "view", "current", "--repo", repo))
+      if (identical(v$status, 0L)) return(TRUE)
+      if (any(grepl("release not found", v$output, fixed = TRUE))) return(FALSE)
+    }
     if (i < tries) Sys.sleep(wait * i)
   }
   stop("could not tell whether the current release exists: gh exited ", r$status, ": ",
@@ -903,8 +907,7 @@ default_io <- function() {
   }
   gh_rc <- function(args) gh_out(args)$status
   list(
-    release_exists = function() gh_release_exists(function()
-      gh_out(c("release", "view", "current", "--repo", PUBLISH_REPO))),
+    release_exists = function() gh_release_exists(gh_out),
     release_download = function(pattern, dir) {
       for (i in seq_len(3L)) {
         code <- gh_rc(c("release", "download", "current", "--repo", PUBLISH_REPO,
