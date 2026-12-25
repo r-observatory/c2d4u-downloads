@@ -125,10 +125,6 @@ gh release edit current --notes-file out/release_notes.md --repo r-observatory/c
 
   `backfill.yml` can also replace such a release, unless the missing asset is the recent shard: the backfill reads the published roster from it, so complete the publish first.
 
-## License
-
-The pipeline code in this repository is proprietary. Copyright (c) 2026 HJJB, LLC. All rights reserved; see [LICENSE](LICENSE). The download counts originate from Launchpad; please respect its terms.
-
 ## Feedback
 
 Found a bug, a wrong number, or a missing package? Report it at [r-observatory/feedback](https://github.com/r-observatory/feedback/issues/new/choose). All feedback about R Observatory, the site, the data, and the pipelines, is tracked in one place.
