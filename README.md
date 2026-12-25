@@ -5,22 +5,36 @@ distributed as Ubuntu `.deb` files through the Launchpad c2d4u ("cran2deb4ubuntu
 PPAs. Part of the r-observatory family of CRAN data pipelines.
 
 > [!IMPORTANT]
-> This is a frozen, legacy channel. The modern archive
-> (`~c2d4u.team/c2d4u4.0+`) stopped publishing new binaries around February 2024
-> and its own description points users to r2u, tracked separately by
-> `r-observatory/r2u-downloads`. Counts here are apt pulls of cached debs: a
-> declining historical signal, not a measure of current adoption. Data mixes
-> CRAN and Bioconductor, distinguished by the `origin` column.
+> This is a legacy channel. The modern archive (`~c2d4u.team/c2d4u4.0+`)
+> published its last binaries in February 2024, and its own description points
+> users to r2u, tracked separately by
+> [r2u-downloads](https://github.com/r-observatory/r2u-downloads). People still
+> download the old packages, and those downloads are still counted here, once a
+> month: a historical signal, not a measure of current adoption. Data mixes CRAN
+> and Bioconductor, distinguished by the `origin` column.
 
 ## Data
 
-Published as SQLite assets on the rolling `current` GitHub release:
+Published as SQLite assets, not compressed, on the rolling
+[`current` release](https://github.com/r-observatory/c2d4u-downloads/releases/tag/current).
+The history begins on 2011-05-30.
 
 - `c2d4u-downloads-<year>.db`: per-year `c2d4u_downloads_daily(package, date, count)`.
-- `c2d4u-downloads-recent.db`: the 400 days up to `counted_through` plus an embedded
+- `c2d4u-downloads-recent.db` (about 70 MB): the 400 days up to `counted_through` plus an embedded
   `c2d4u_downloads_summary` and the `c2d4u_releases` roster.
 - `c2d4u-downloads-summary.db`: the summary table only.
 - `manifest.json`: coverage and freshness metadata, including `counted_through`, `history_method`, `known_gaps`, `package_edges`, `refetch_from`, `package_refetch_from`, `unfetched_releases`, `empty_once_releases`, `coverage_scope`, `complete`, and a `sha256` for every database asset.
+
+`c2d4u-roster.db` on the same release is left over from July 2026 and no longer
+updated; the roster is in the recent file. The other releases of this repository
+are snapshots from before the history was rebuilt in September 2026, and their
+counts are too low for some packages. Use `current`.
+
+The tables:
+
+- `c2d4u_downloads_daily`: downloads per package per day. Days without downloads have no row. Key `package`, `date`.
+- `c2d4u_downloads_summary`: one row per package, with totals, ranks and trend. Key `package`.
+- `c2d4u_releases`: the roster, one row per archive, binary and version. Key `archive`, `binary_name`, `version`.
 
 The roster's `done` column says how far each release's history is known:
 
@@ -48,14 +62,38 @@ gh release download current --repo r-observatory/c2d4u-downloads \
 ```
 
 ```r
+options(timeout = 600)  # the default of 60 seconds can be too short
+url <- "https://github.com/r-observatory/c2d4u-downloads/releases/download/current/c2d4u-downloads-recent.db"
+download.file(url, "c2d4u-downloads-recent.db", mode = "wb")
+
 con <- DBI::dbConnect(RSQLite::SQLite(), "c2d4u-downloads-recent.db")
 DBI::dbGetQuery(con, "SELECT * FROM c2d4u_downloads_summary ORDER BY rank_30d LIMIT 20")
 ```
 
 ```python
-import sqlite3, pandas as pd
+import sqlite3
+import urllib.request
+
+url = "https://github.com/r-observatory/c2d4u-downloads/releases/download/current/c2d4u-downloads-recent.db"
+urllib.request.urlretrieve(url, "c2d4u-downloads-recent.db")
+
 con = sqlite3.connect("c2d4u-downloads-recent.db")
-pd.read_sql("SELECT * FROM c2d4u_downloads_summary ORDER BY rank_30d LIMIT 20", con)
+for row in con.execute("""
+    SELECT package, total_30d, rank_30d
+    FROM c2d4u_downloads_summary
+    ORDER BY rank_30d LIMIT 20"""):
+    print(row)
+```
+
+## Updates
+
+Once a month, on the 3rd. The run can start hours late, and a run that
+fails, as in December 2026, is made up for later. `counted_through` in `manifest.json` is
+the last day the data covers:
+
+```sh
+gh release download current --repo r-observatory/c2d4u-downloads \
+  --pattern manifest.json
 ```
 
 ## How it is built
@@ -86,6 +124,10 @@ gh release edit current --notes-file out/release_notes.md --repo r-observatory/c
 ```
 
   `backfill.yml` can also replace such a release, unless the missing asset is the recent shard: the backfill reads the published roster from it, so complete the publish first.
+
+## License
+
+The pipeline code in this repository is proprietary. Copyright (c) 2026 HJJB, LLC. All rights reserved; see [LICENSE](LICENSE). The download counts originate from Launchpad; please respect its terms.
 
 ## Feedback
 
