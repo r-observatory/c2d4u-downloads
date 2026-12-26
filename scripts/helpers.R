@@ -748,6 +748,23 @@ write_release_notes <- function(path, manifest) {
   writeLines(lines, path)
 }
 
+# Write data_dictionary, the descriptions kept in `csv`, into each database file
+# of `paths`. Returns whether that changed one of them. Call it before a file is
+# fingerprinted. A fault is a warning: it must not cost the month.
+describe_files <- function(paths, csv) {
+  changed <- FALSE
+  tryCatch({
+    rows <- read_dictionary(csv)
+    for (path in paths) {
+      con <- DBI::dbConnect(RSQLite::SQLite(), path)
+      changed <- tryCatch(write_dictionary(con, rows), finally = DBI::dbDisconnect(con)) || changed
+    }
+  }, error = function(e) {
+    cat("::warning::data_dictionary not written: ", conditionMessage(e), "\n", sep = "")
+  })
+  invisible(changed)
+}
+
 embed_aux <- function(recent_path, summary_df, releases_df) {
   con <- DBI::dbConnect(RSQLite::SQLite(), recent_path)
   on.exit(DBI::dbDisconnect(con), add = TRUE)

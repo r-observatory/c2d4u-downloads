@@ -223,7 +223,7 @@ read_part_meta <- function(path) {
 # parts of shards 0..N-1, whose rosters add up to the enumerated roster at
 # roster_path; at most UNFETCHED_MAX_FRAC of releases unfetched; and, when a
 # release is published, a history that dominates it (check_dominance).
-run_merge <- function(io, out_dir, parts_dir, N, roster_path) {
+run_merge <- function(io, out_dir, parts_dir, N, roster_path, dictionary = DICTIONARY_CSV) {
   parts <- expected_parts(parts_dir, N)
   metas <- lapply(parts, read_part_meta)
   for (k in seq_along(parts)) {
@@ -281,6 +281,7 @@ run_merge <- function(io, out_dir, parts_dir, N, roster_path) {
   embed_aux(recent_path, summary_df, roster)
   export_summary_shard(summary_path, summary_df)
   changed <- c(changed, basename(recent_path), basename(summary_path))
+  describe_files(file.path(out_dir, changed), dictionary)
 
   now <- io$now()
   keys <- vapply(Filter(function(a) isTRUE(a$enabled), ARCHIVES), function(a) a$key, character(1))

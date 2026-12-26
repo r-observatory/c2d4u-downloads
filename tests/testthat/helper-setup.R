@@ -3,12 +3,19 @@
 .c2_root <- normalizePath(file.path(getwd(), "..", ".."))
 
 source(file.path(.c2_root, "scripts", "config.R"))
+source(file.path(.c2_root, "scripts", "dictionary.R"))
 source(file.path(.c2_root, "scripts", "helpers.R"))
 
 .c2_update <- file.path(.c2_root, "scripts", "update.R")
 if (file.exists(.c2_update)) source(.c2_update)
 .c2_backfill <- file.path(.c2_root, "scripts", "backfill.R")
 if (file.exists(.c2_backfill)) source(.c2_backfill)
+
+# The descriptions the scripts write unless a test names others, so that a fault
+# in the real dictionary.csv cannot reach these tests.
+assign("DICTIONARY_CSV", tempfile(fileext = ".csv"), envir = globalenv())
+writeLines(c('"table_name","column_name","description","unit","null_means","source"',
+             sprintf('"%s","","One row per package.","","",""', SUMMARY_TABLE)), DICTIONARY_CSV)
 
 fixture_path <- function(...) {
   file.path(.c2_root, "tests", "testthat", "fixtures", ...)
@@ -171,6 +178,7 @@ seed_release <- function(pub, roster, daily, manifest_extra = list(),
   embed_aux(file.path(pub, recent), summary_df, roster)
   export_summary_shard(file.path(pub, summ), summary_df)
   files <- c(files, recent, summ)
+  describe_files(file.path(pub, files), DICTIONARY_CSV)
 
   keys <- vapply(Filter(function(a) isTRUE(a$enabled), ARCHIVES), function(a) a$key, character(1))
   base <- list(

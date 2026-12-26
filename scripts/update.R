@@ -21,6 +21,10 @@
 
 if (!exists("SHARD_PREFIX")) source(file.path("scripts", "config.R"))
 if (!exists("build_roster")) source(file.path("scripts", "helpers.R"))
+if (!exists("read_dictionary")) source(file.path("scripts", "dictionary.R"))
+
+# What each published table and column means.
+DICTIONARY_CSV <- "dictionary.csv"
 
 with_retry <- function(expr, tries = 5L, wait = 5) {
   # Exponential backoff (capped) so a short Launchpad 503 wave is ridden out.
@@ -336,8 +340,10 @@ enrich_roster <- function(roster, ledger) {
 # (and each package in `edges`, the package_edges being published, on its own
 # edge), then export the year shards in `years`, the recent shard (anchored on
 # `anchor`, carrying the summary and the roster) and the summary DB into
-# out_dir. Returns the exported file names (years first) and the summary.
-export_release <- function(out_dir, daily, roster, anchor, prior_summary, years, edges) {
+# out_dir, each with the descriptions in `dictionary`. Returns the exported file
+# names (years first) and the summary.
+export_release <- function(out_dir, daily, roster, anchor, prior_summary, years, edges,
+                           dictionary = DICTIONARY_CSV) {
   recent_path  <- file.path(out_dir, sprintf("%s-recent.db", SHARD_PREFIX))
   summary_path <- file.path(out_dir, sprintf("%s-summary.db", SHARD_PREFIX))
   con <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
@@ -355,7 +361,23 @@ export_release <- function(out_dir, daily, roster, anchor, prior_summary, years,
   export_shard(recent_path, extract_recent(con, anchor, RECENT_WINDOW_DAYS))
   embed_aux(recent_path, summary_df, roster)
   export_summary_shard(summary_path, summary_df)
-  list(files = c(files, basename(recent_path), basename(summary_path)), summary = summary_df)
+  files <- c(files, basename(recent_path), basename(summary_path))
+  describe_files(file.path(out_dir, files), dictionary)
+  list(files = files, summary = summary_df)
+}
+
+# For a run that rebuilt nothing: bring the descriptions in the published summary
+# DB up to date. Returns the previous manifest and the files to upload: none
+# when the descriptions are the same, else the summary DB, whose fingerprint and
+# integrity core are then renewed in the manifest. Nothing else in it moves.
+redescribe_summary <- function(out_dir, prev, dictionary) {
+  file <- sprintf("%s-summary.db", SHARD_PREFIX)
+  path <- file.path(out_dir, file)
+  if (!describe_files(path, dictionary)) return(list(manifest = prev, files = character(0)))
+  prev$shards[[file]] <- asset_fingerprint(path)
+  core <- summary_integrity_core(path, complete = prev$complete)
+  for (k in names(core)) prev[[k]] <- core[[k]]
+  list(manifest = prev, files = file)
 }
 
 enabled_archive_keys <- function()
@@ -420,7 +442,8 @@ next_floors <- function(pkg_edge, pkg_floor, refreshed, active, ct_prev, t_eff,
 
 run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEADLINE_MIN,
                        update_batch = UPDATE_BATCH,
-                       live_floor = CRAN_NAMES_FLOOR, bioc_floor = BIOC_NAMES_FLOOR) {
+                       live_floor = CRAN_NAMES_FLOOR, bioc_floor = BIOC_NAMES_FLOOR,
+                       dictionary = DICTIONARY_CSV) {
   # One clock for the whole run: the deadline is measured from entry, and the
   # last settled day T is SETTLED_LAG_DAYS before the UTC day the run started.
   t0 <- io$now()
@@ -482,7 +505,8 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
     stop("cold start: the published release has no roster; run backfill.yml first")
   }
   if (isTRUE(reclassify_only))
-    return(run_reclassify(io, out_dir, prev, roster, summed, t0, live_floor, bioc_floor))
+    return(run_reclassify(io, out_dir, prev, roster, summed, t0, live_floor, bioc_floor,
+                          dictionary))
 
   ct_prev <- as.Date(as.character(prev$counted_through), format = "%Y-%m-%d")
   if (is.na(ct_prev))
@@ -510,8 +534,16 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
     stop("the published stopped stretch in detected_gaps has no first day; run backfill.yml first")
   floor_all <- pmin(floor_all, stopped_from, na.rm = TRUE)
   no_op <- function(why) {
-    message("nothing to publish: ", why)
-    list(publish = FALSE, changed_shards = character(0), manifest = prev)
+    now <- redescribe_summary(out_dir, prev, dictionary)
+    if (length(now$files) == 0L) {
+      message("nothing to publish: ", why)
+      return(list(publish = FALSE, changed_shards = character(0), manifest = prev))
+    }
+    message("only the descriptions changed: ", why)
+    write_manifest(manifest_path, now$manifest)
+    write_release_notes(file.path(out_dir, "release_notes.md"), now$manifest)
+    write_upload_list(out_dir, now$files)
+    list(publish = TRUE, changed_shards = now$files, manifest = now$manifest)
   }
   # With nothing settled past counted_through, only a package held at an
   # earlier edge can move.
@@ -533,7 +565,7 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
       # (after a backfill, every release that answered empty does).
       probe_dormant(io, roster, plan, min(ct_prev, floor_all, na.rm = TRUE), t0, deadline,
                     update_batch)
-      if (length(plan$f) == 0L) return(dormant_heartbeat(out_dir, prev, t0))
+      if (length(plan$f) == 0L) return(dormant_heartbeat(out_dir, prev, t0, dictionary))
     } else if (length(plan$f) == 0L) {
       return(no_op("no held package has a window release to catch up"))
     }
@@ -759,7 +791,8 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
                     floors$all %||% "the usual start", length(floors$packages)))
 
   prior_summary <- load_summary(recent_path)
-  ex <- export_release(out_dir, daily_all, roster, ct_new, prior_summary, touched, edges = ed)
+  ex <- export_release(out_dir, daily_all, roster, ct_new, prior_summary, touched, edges = ed,
+                       dictionary = dictionary)
   unfetched <- count_unfetched(roster$done)
   empty_once <- count_empty_once(roster$done)
   changed <- changed_with_previous(prev, out_dir, ex$files, t0, CHANGED_SHARDS_CARRY_DAYS)
@@ -817,15 +850,17 @@ probe_dormant <- function(io, roster, plan, from, t0, deadline, batch) {
 
 # A quiet probe with nothing else to fetch: republish the manifest, and only
 # the manifest, as a heartbeat that keeps counted_through (and the previous
-# changed_shards, which a loader may not have read yet).
-dormant_heartbeat <- function(out_dir, prev, t0) {
-  out <- prev
+# changed_shards, which a loader may not have read yet). When a description
+# changed, the summary DB goes up with it.
+dormant_heartbeat <- function(out_dir, prev, t0, dictionary = DICTIONARY_CSV) {
+  now <- redescribe_summary(out_dir, prev, dictionary)
+  out <- now$manifest
   out$last_checked <- iso(t0)
   out$source_kind <- "dormant"
   out$changed_shards <- prev$changed_shards %||% list()
   write_manifest(file.path(out_dir, "manifest.json"), out)
   write_release_notes(file.path(out_dir, "release_notes.md"), out)
-  write_upload_list(out_dir, character(0))
+  write_upload_list(out_dir, now$files)
   message("heartbeat: every release is dormant and the probe found no new downloads")
   list(publish = TRUE, changed_shards = as.character(unlist(out$changed_shards)), manifest = out)
 }
@@ -838,7 +873,8 @@ dormant_heartbeat <- function(out_dir, prev, t0) {
 # reclassify must never make stale data look fresh. changed_shards keeps the
 # previous year entries, because a loader reads the year shards the CURRENT
 # manifest names and may not have read them yet.
-run_reclassify <- function(io, out_dir, prev, roster, summed, t0, live_floor, bioc_floor) {
+run_reclassify <- function(io, out_dir, prev, roster, summed, t0, live_floor, bioc_floor,
+                           dictionary = DICTIONARY_CSV) {
   recent_path <- file.path(out_dir, sprintf("%s-recent.db", SHARD_PREFIX))
   anchor <- prev$counted_through %||% prev$summary$latest_date
   if (is.null(anchor))
@@ -852,7 +888,7 @@ run_reclassify <- function(io, out_dir, prev, roster, summed, t0, live_floor, bi
   if (nrow(hist) == 0L) stop("reclassify-only: no existing daily rows to rebuild the summary")
   roster <- enrich_roster(roster, ledger)
   ex <- export_release(out_dir, hist, roster, anchor, load_summary(recent_path), character(0),
-                       edges = prev$package_edges %||% list())
+                       edges = prev$package_edges %||% list(), dictionary = dictionary)
 
   changed <- changed_with_previous(prev, out_dir, ex$files, t0)
   base <- prev
