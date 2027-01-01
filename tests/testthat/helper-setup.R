@@ -23,11 +23,12 @@ fixture_path <- function(...) {
 
 # Build a pair of ledger fixture DBs (cran_names_all / bioc_names_all) for the
 # robservatory identity loader. `cran`/`bioc` are named character vectors:
-# name_lower -> canonical; `states` (optional) name_lower -> live|archived.
+# name_lower -> canonical; `states` (optional) name_lower -> live|archived, in
+# the Bioconductor list `bioc_states` (by default the same).
 mk_ledger_dbs <- function(dir, cran = character(0), bioc = character(0),
-                          states = character(0)) {
-  st <- function(k) { s <- unname(states[k]); ifelse(is.na(s), "live", s) }
-  write_one <- function(path, table, vals) {
+                          states = character(0), bioc_states = states) {
+  write_one <- function(path, table, vals, states) {
+    st <- function(k) { s <- unname(states[k]); ifelse(is.na(s), "live", s) }
     con <- DBI::dbConnect(RSQLite::SQLite(), path); on.exit(DBI::dbDisconnect(con))
     DBI::dbExecute(con, sprintf(
       "CREATE TABLE %s (name_lower TEXT PRIMARY KEY, canonical_name TEXT,
@@ -39,16 +40,18 @@ mk_ledger_dbs <- function(dir, cran = character(0), bioc = character(0),
         stringsAsFactors = FALSE), append = TRUE)
   }
   cp <- file.path(dir, "cran-archive.db"); bp <- file.path(dir, "bioc-meta.db")
-  write_one(cp, "cran_names_all", cran)
-  write_one(bp, "bioc_names_all", bioc)
+  write_one(cp, "cran_names_all", cran, states)
+  write_one(bp, "bioc_names_all", bioc, bioc_states)
   list(cran = cp, bioc = bp)
 }
 
 # A hand-built ledger maps list (bypasses robservatory) for resolver unit tests:
 # `name` is name_lower -> canonical, `state` is name_lower -> live|archived.
+# `both` is name_lower -> cran|bioc for the packages that are in both lists.
 mk_maps <- function(name = character(0), state = character(0),
-                    n_cran = length(name), n_bioc = 0L) {
-  list(name_map = name, state_map = state, n_cran = n_cran, n_bioc = n_bioc)
+                    n_cran = length(name), n_bioc = 0L, both = character(0)) {
+  list(name_map = name, state_map = state, origin_map = both, both = names(both),
+       n_cran = n_cran, n_bioc = n_bioc)
 }
 
 # Stands in for default_io() with a `pub` temp dir playing the published
@@ -122,6 +125,20 @@ counts_json <- function(binary_name, version, day, count, next_link = NULL,
     list(start = as.integer(start), total_size = as.integer(total_size),
          next_collection_link = next_link, entries = entries),
     auto_unbox = TRUE, null = "null"))
+}
+
+# The getPublishedBinaries page body for the roster rows `rel`, each published
+# for amd64. total_size is the size of the whole collection.
+published_json <- function(rel, total_size = nrow(rel)) {
+  n <- nrow(rel)
+  entries <- data.frame(
+    self_link = sprintf("https://api.launchpad.net/1.0/x/+binarypub/%d", rel$pub_id),
+    binary_package_name = rel$binary_name, binary_package_version = rel$version,
+    distro_arch_series_link = rep("https://api.launchpad.net/1.0/ubuntu/jammy/amd64", n),
+    status = rep("Published", n), date_published = rep("2023-10-17T00:00:00+00:00", n),
+    stringsAsFactors = FALSE)
+  as.character(jsonlite::toJSON(list(start = 0L, total_size = total_size, entries = entries),
+                                auto_unbox = TRUE))
 }
 
 # Roster rows (c2d4u_releases columns) with test defaults: origin from the

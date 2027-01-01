@@ -34,11 +34,40 @@ test_that("resolve_identities keeps origin='other' off the leaderboard (canonica
   expect_identical(out$identity_state, NA_character_)
 })
 
-test_that("resolve_identities dedupes a token to one origin (cran wins)", {
-  out <- resolve_identities(c("r-cran-foo", "r-bioc-foo"),
+test_that("resolve_identities keeps one of two packages that only share a name (cran wins)", {
+  out <- resolve_identities(c("r-bioc-foo", "r-cran-foo", "r-other-foo"),
                             mk_maps(c(foo = "Foo"), c(foo = "live")))
-  expect_identical(nrow(out), 1L)
+  expect_identical(out$binary_name, "r-cran-foo")
   expect_identical(out$origin, "cran")
+})
+
+test_that("resolve_identities keeps both binaries of a package that moved, with one origin", {
+  maps <- mk_maps(c(rbgl = "RBGL", back = "back"), c(rbgl = "live", back = "live"),
+                  both = c(rbgl = "bioc", back = "cran"))
+  out <- resolve_identities(c("r-cran-rbgl", "r-bioc-back", "r-bioc-rbgl", "r-other-rbgl",
+                              "r-cran-back"), maps)
+  expect_identical(out$binary_name, c("r-cran-rbgl", "r-bioc-rbgl", "r-bioc-back", "r-cran-back"))
+  expect_identical(out$package, c("rbgl", "rbgl", "back", "back"))
+  expect_identical(out$origin, c("bioc", "bioc", "cran", "cran"))
+  expect_identical(out$canonical_name, c("RBGL", "RBGL", "back", "back"))
+  expect_identical(out$identity_state, rep("live", 4L))
+})
+
+test_that("a package that moved but has binaries of one kind keeps the origin of its prefix", {
+  maps <- mk_maps(c(gpls = "gpls"), c(gpls = "live"), both = c(gpls = "bioc"))
+  expect_identical(resolve_identities("r-cran-gpls", maps)$origin, "cran")
+  expect_identical(resolve_identities(c("r-cran-gpls", "r-other-gpls"), maps)$binary_name,
+                   "r-cran-gpls")
+})
+
+test_that("a package that leaves one of the lists keeps one origin in all its releases", {
+  roster <- mk_roster(c("r-cran-rbgl", "r-bioc-rbgl", "r-bioc-limma"))
+  roster$origin <- "bioc"
+  out <- enrich_roster(roster, mk_maps(c(rbgl = "RBGL", limma = "limma"), c(rbgl = "archived")))
+  expect_identical(out$binary_name, roster$binary_name)
+  expect_identical(out$origin, c("cran", "cran", "bioc"))
+  expect_identical(out$canonical_name, c("RBGL", "RBGL", "limma"))
+  expect_identical(out$identity_state, c("archived", "archived", NA))
 })
 
 test_that("build_roster carries origin, canonical_name, and identity_state", {

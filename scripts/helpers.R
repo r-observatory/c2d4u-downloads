@@ -1,26 +1,46 @@
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
 
-# Build the lowercased-token -> canonical-name and -> identity-state maps from
-# the org identity ledger. Replaces the former live available.packages()/VIEWS
-# fetch: the ledger is append-only (covers archived packages the live index has
-# dropped) and size-gated by the caller. robservatory has already applied
-# cran>bioc precedence into $lookup, so a single merged map is correct. Returns
-# the maps plus table sizes so the caller can size-gate before trusting them.
+# Build the lowercased-token -> canonical-name, -> identity-state and -> origin
+# maps from the org identity ledger. Replaces the former live
+# available.packages()/VIEWS fetch: the ledger is append-only (covers archived
+# packages the live index has dropped) and size-gated by the caller.
+# robservatory has already merged the two tables into $lookup: a name's entry is
+# from the table it is live in, and from cran when that is both or neither. So
+# name, state and origin fit each other. `both` names the packages that are in
+# both tables. Returns the maps plus table sizes so the caller can size-gate
+# before trusting them.
 build_identity_maps <- function(cran_db_path, bioc_db_path) {
   maps <- robservatory::load_identity(cran_db_path, bioc_db_path)
   lk   <- maps$lookup
   tokens <- ls(lk)
   canon <- character(length(tokens)); state <- character(length(tokens))
+  origin <- character(length(tokens))
   for (i in seq_along(tokens)) {
     r <- get(tokens[i], envir = lk)
     canon[i] <- r$canonical_name
     state[i] <- r$identity_state
+    origin[i] <- r$origin
   }
   list(
-    name_map  = stats::setNames(canon, tokens),
-    state_map = stats::setNames(state, tokens),
-    n_cran    = maps$n_cran,
-    n_bioc    = maps$n_bioc)
+    name_map   = stats::setNames(canon, tokens),
+    state_map  = stats::setNames(state, tokens),
+    origin_map = stats::setNames(origin, tokens),
+    both       = names_in_both(cran_db_path, bioc_db_path),
+    n_cran     = maps$n_cran,
+    n_bioc     = maps$n_bioc)
+}
+
+# The lowercased names of the packages that have been on both CRAN and
+# Bioconductor: in both ledger tables, spelled the same. rpf on CRAN and RPF on
+# Bioconductor are two packages. So are the two named NADIA, but Bioconductor's
+# came in 2026, after the last c2d4u build, so it has no r-bioc-nadia.
+names_in_both <- function(cran_db_path, bioc_db_path) {
+  con <- DBI::dbConnect(RSQLite::SQLite(), cran_db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  DBI::dbExecute(con, "ATTACH DATABASE ? AS bioc", params = list(bioc_db_path))
+  DBI::dbGetQuery(con, "
+    SELECT name_lower FROM cran_names_all JOIN bioc.bioc_names_all USING (name_lower)
+     WHERE cran_names_all.canonical_name = bioc_names_all.canonical_name")$name_lower
 }
 
 # The degrade resolver: every lookup misses, so cran/bioc tokens fall back to the
@@ -70,6 +90,8 @@ parse_arch <- function(distro_arch_series_link) {
          basename(distro_arch_series_link))
 }
 
+# One getPublishedBinaries page: its entries, the next page's url (NA on the
+# last) and total (see page_total).
 parse_published_page <- function(txt) {
   j <- jsonlite::fromJSON(txt, simplifyVector = TRUE)
   e <- j$entries
@@ -89,12 +111,19 @@ parse_published_page <- function(txt) {
       stringsAsFactors = FALSE)
   }
   nl <- j$next_collection_link
-  list(entries = entries, next_link = if (is.null(nl)) NA_character_ else as.character(nl))
+  list(entries = entries, next_link = if (is.null(nl)) NA_character_ else as.character(nl),
+       total = page_total(j))
+}
+
+# The size of the whole collection Launchpad reports on a page, NA when the page
+# does not carry it.
+page_total <- function(j) {
+  total <- suppressWarnings(as.numeric(j$total_size))
+  if (length(total) == 1L) total else NA_real_
 }
 
 # One getDownloadCounts page: its rows, the next page's url (NA on the last)
-# and total, the size of the whole collection Launchpad reports on every page
-# (NA when the page does not carry it).
+# and total (see page_total).
 parse_counts_page <- function(txt) {
   j <- jsonlite::fromJSON(txt, simplifyVector = TRUE)
   e <- j$entries
@@ -110,9 +139,8 @@ parse_counts_page <- function(txt) {
       stringsAsFactors = FALSE)
   }
   nl <- j$next_collection_link
-  total <- suppressWarnings(as.numeric(j$total_size))
   list(rows = rows, next_link = if (is.null(nl)) NA_character_ else as.character(nl),
-       total = if (length(total) == 1L) total else NA_real_)
+       total = page_total(j))
 }
 
 # Whether the rows one item's pages returned are all of it, and each once: a
@@ -142,6 +170,10 @@ parse_views_packages <- function(views_text) {
 # `maps$state_map`, keyed by the lowercased token). A cran/bioc token absent from
 # the ledger keeps canonical = token and identity_state = NA (honest unknown);
 # origin='other' keeps canonical = NA and identity_state = NA (off the leaderboard).
+# A package that moved between CRAN and Bioconductor (`maps$both`) can have
+# r-cran- and r-bioc- binaries. All of them are kept under its one token, and
+# its origin is then where the ledger has it now (`maps$origin_map`), not the
+# prefix. So pass all the binary names of a roster at once.
 resolve_identities <- function(binary_names, maps) {
   name_map  <- maps$name_map  %||% stats::setNames(character(0), character(0))
   state_map <- maps$state_map %||% stats::setNames(character(0), character(0))
@@ -167,17 +199,22 @@ resolve_identities <- function(binary_names, maps) {
   df <- data.frame(binary_name = bn, package = token, origin = pref,
                    canonical_name = canonical, identity_state = state,
                    stringsAsFactors = FALSE)
-  # Keep one row per package token, preferring cran > bioc > other, preserving
-  # first-appearance order (a plain order()+!duplicated() would sort alphabetically
-  # and break callers that rely on input order).
+  # Keep one row per package token, preferring cran > bioc > other (or, for a
+  # package that moved, its cran and bioc rows), preserving first-appearance
+  # order (a plain order()+!duplicated() would sort alphabetically and break
+  # callers that rely on input order).
   rankv <- match(df$origin, c("cran", "bioc", "other"))
+  moved <- intersect(intersect(df$package[pref == "cran"], df$package[pref == "bioc"]), maps$both)
   unique_tokens <- unique(df$package)
   keep_rows <- integer(0)
   for (t in unique_tokens) {
     mask <- df$package == t
-    best_idx <- which(mask)[which.min(rankv[mask])]
+    best_idx <- if (t %in% moved) which(mask & pref != "other")
+                else which(mask)[which.min(rankv[mask])]
     keep_rows <- c(keep_rows, best_idx)
   }
+  now <- df$package %in% moved
+  df$origin[now] <- unname(maps$origin_map[df$package[now]])
   df <- df[keep_rows, , drop = FALSE]
   rownames(df) <- NULL
   df
@@ -584,6 +621,8 @@ verify_release <- function(out_dir, prev_manifest, require_fingerprints = TRUE) 
 #   integrity core     summary_integrity_core(summary_path) at top level, with
 #                      complete = a summed history, no unfetched release, no
 #                      release answered empty only once and no held package.
+#                      The update makes it FALSE when it could not ask for every
+#                      name of the packages that moved (add_moved).
 # package_edges, unfetched_releases, empty_once_releases, detected_gaps and
 # the refetch floors have no default: a republish (a reclassify) must carry
 # forward what the previous manifest says. An empty default would publish a
@@ -964,11 +1003,12 @@ candidate_binary_names <- function(cran_names, archive_names, bioc_names = chara
 }
 
 # Enumerate every candidate name for one archive via the per-name filtered query
-# through `fetch_many` (concurrent). Names that 503 or 404 contribute no rows,
-# so the names whose query failed are counted in the log (the first ten by
-# name): without it a Launchpad outage during the enumerate would shrink the
-# roster silently. Returns entries tagged with the archive key
-# (empty-with-archive if none).
+# through `fetch_many` (concurrent). Names that 503 or 404, or whose answer is
+# shorter than it says, contribute no rows, so the names whose query failed are
+# counted in the log (the first ten by name): without it a Launchpad outage
+# during the enumerate would shrink the roster silently. Returns entries tagged
+# with the archive key (empty-with-archive if none); their attribute "failed"
+# holds the names whose query failed.
 enumerate_names <- function(fetch_many, candidates, archive, batch = ENUM_BATCH) {
   empty <- cbind(archive = character(0),
     data.frame(pub_id = integer(0), binary_name = character(0),
@@ -989,8 +1029,9 @@ enumerate_names <- function(fetch_many, candidates, archive, batch = ENUM_BATCH)
                         if (length(failed) > 10L) ", ..." else "")
   message(sprintf("enumerate %s: %d of %d candidate names failed%s",
                   archive$key, length(failed), length(candidates), shown))
-  if (length(acc) == 0L) return(empty)
-  cbind(archive = archive$key, do.call(rbind, acc), stringsAsFactors = FALSE)
+  found <- if (length(acc) == 0L) empty
+           else cbind(archive = archive$key, do.call(rbind, acc), stringsAsFactors = FALSE)
+  structure(found, failed = failed)
 }
 
 # EVEN sharding by row index modulo N (first-letter buckets are very uneven).
@@ -1015,9 +1056,8 @@ build_roster <- function(entries, maps) {
   d <- dedup_releases(entries)
   if (nrow(d) == 0L) return(.empty_releases())
   ident <- resolve_identities(d$binary_name, maps)  # drops toolchain, one origin per token
-  # Note: resolve_identities keeps one binary per package token (cran > bioc >
-  # other). If the same token exists under two prefixes (rare; CRAN/Bioc names
-  # are mostly disjoint), the losing binary is dropped and its counts are not
+  # Note: of two packages that only share a name, resolve_identities keeps one
+  # binary (cran > bioc > other); the other is dropped and its counts are not
   # summed under that token.
   ib <- match(d$binary_name, ident$binary_name)
   keep <- !is.na(ib)

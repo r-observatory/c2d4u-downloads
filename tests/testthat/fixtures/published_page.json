@@ -1,4 +1,4 @@
-{"start":0,"total_size":2,
+{"start":0,"total_size":3,
  "next_collection_link":"https://api.launchpad.net/1.0/~c2d4u.team/+archive/ubuntu/c2d4u4.0+?ws.op=getPublishedBinaries&ws.size=1&memo=1&ws.start=1",
  "entries":[
   {"self_link":"https://api.launchpad.net/1.0/~c2d4u.team/+archive/ubuntu/c2d4u4.0+/+binarypub/198161808",

@@ -55,6 +55,18 @@ test_that("enumerate_names queries each candidate and tags rows with the archive
                         msgs, fixed = TRUE)))
 })
 
+test_that("enumerate_names returns the names that failed, one with a short answer too", {
+  rel <- mk_roster(c("r-cran-whole", "r-cran-short"))
+  pages <- list(published_json(rel[1, ]), published_json(rel[2, ], total_size = 40L), NULL)
+  ent <- suppressMessages(enumerate_names(function(urls) pages,
+                                          c("r-cran-whole", "r-cran-short", "r-cran-lost"), ARCHIVES[[1]]))
+  expect_identical(ent$binary_name, "r-cran-whole")
+  expect_identical(attr(ent, "failed"), c("r-cran-short", "r-cran-lost"))
+  none <- suppressMessages(enumerate_names(function(urls) pages[2], "r-cran-short", ARCHIVES[[1]]))
+  expect_identical(nrow(none), 0L)
+  expect_identical(attr(none, "failed"), "r-cran-short")
+})
+
 test_that("enumerate_names lists at most ten of the names that failed", {
   failing <- sprintf("r-cran-gone%02d", 1:12)
   msgs <- testthat::capture_messages(

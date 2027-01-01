@@ -43,6 +43,26 @@ test_that("run_enumerate keeps every published release, reset to unfetched", {
   expect_identical(rel$identity_state, c("live", "archived"))
 })
 
+test_that("run_enumerate keeps both binaries of a package that moved, with one origin", {
+  # The query for r-cran-rbgl fails, so that release comes from the published roster.
+  pub <- withr::local_tempdir(); out <- withr::local_tempdir()
+  led <- mk_ledger_dbs(withr::local_tempdir(), cran = c(rbgl = "RBGL", ggplot2 = "ggplot2"),
+                       bioc = c(rbgl = "RBGL"), states = c(rbgl = "archived"),
+                       bioc_states = c(rbgl = "live"))
+  seed_release(pub, mk_roster("r-cran-rbgl", last_day = "2012-05-16"),
+               data.frame(package = "rbgl", date = "2012-05-16", count = 2L))
+  pages <- mk_pages()
+  pages[[lp_name_query_url(ARCHIVES[[1]], "r-bioc-rbgl")]] <-
+    published_json(mk_roster("r-bioc-rbgl", version = "1.76", pub_id = 20L))
+  io <- fake_io(pub, pages = pages, cran = c("ggplot2", "RBGL"), bioc = "RBGL", ledger = led)
+  rel <- load_releases(suppressMessages(run_enumerate(io, out, live_floor = 1L, bioc_floor = 1L)))
+  rel <- rel[rel$package == "rbgl", ]
+  expect_setequal(rel$binary_name, c("r-cran-rbgl", "r-bioc-rbgl"))
+  expect_identical(rel$origin, c("bioc", "bioc"))
+  expect_identical(rel$canonical_name, c("RBGL", "RBGL"))
+  expect_identical(rel$identity_state, c("live", "live"))
+})
+
 test_that("run_enumerate stops when the published roster cannot be downloaded", {
   pub <- withr::local_tempdir(); out <- withr::local_tempdir()
   writeLines("{}", file.path(pub, "manifest.json"))   # a release without its recent shard
