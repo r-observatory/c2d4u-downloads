@@ -87,15 +87,10 @@ union_published <- function(found, published, maps) {
   key <- function(r) paste(r$archive, r$binary_name, r$version, sep = "\r")
   add <- published[!key(published) %in% key(found), RELEASE_COLS, drop = FALSE]
   if (nrow(add) == 0L) return(found)
-  ident <- resolve_identities(add$binary_name, maps)
-  ib <- match(add$binary_name, ident$binary_name); ok <- !is.na(ib)
-  add$origin[ok]         <- ident$origin[ib[ok]]
-  add$canonical_name[ok] <- ident$canonical_name[ib[ok]]
-  add$identity_state[ok] <- ident$identity_state[ib[ok]]
   add$done      <- 0L
   add$last_day  <- NA_character_
   add$cnt_total <- NA_integer_
-  rbind(found[RELEASE_COLS], add)
+  enrich_roster(rbind(found[RELEASE_COLS], add), maps)
 }
 
 # Fetch getDownloadCounts for the roster's EVEN shard i-of-N (row index modulo N)

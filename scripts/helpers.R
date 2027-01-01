@@ -1,26 +1,46 @@
 `%||%` <- function(a, b) if (is.null(a) || length(a) == 0) b else a
 
-# Build the lowercased-token -> canonical-name and -> identity-state maps from
-# the org identity ledger. Replaces the former live available.packages()/VIEWS
-# fetch: the ledger is append-only (covers archived packages the live index has
-# dropped) and size-gated by the caller. robservatory has already applied
-# cran>bioc precedence into $lookup, so a single merged map is correct. Returns
-# the maps plus table sizes so the caller can size-gate before trusting them.
+# Build the lowercased-token -> canonical-name, -> identity-state and -> origin
+# maps from the org identity ledger. Replaces the former live
+# available.packages()/VIEWS fetch: the ledger is append-only (covers archived
+# packages the live index has dropped) and size-gated by the caller.
+# robservatory has already merged the two tables into $lookup: a name's entry is
+# from the table it is live in, and from cran when that is both or neither. So
+# name, state and origin fit each other. `both` names the packages that are in
+# both tables. Returns the maps plus table sizes so the caller can size-gate
+# before trusting them.
 build_identity_maps <- function(cran_db_path, bioc_db_path) {
   maps <- robservatory::load_identity(cran_db_path, bioc_db_path)
   lk   <- maps$lookup
   tokens <- ls(lk)
   canon <- character(length(tokens)); state <- character(length(tokens))
+  origin <- character(length(tokens))
   for (i in seq_along(tokens)) {
     r <- get(tokens[i], envir = lk)
     canon[i] <- r$canonical_name
     state[i] <- r$identity_state
+    origin[i] <- r$origin
   }
   list(
-    name_map  = stats::setNames(canon, tokens),
-    state_map = stats::setNames(state, tokens),
-    n_cran    = maps$n_cran,
-    n_bioc    = maps$n_bioc)
+    name_map   = stats::setNames(canon, tokens),
+    state_map  = stats::setNames(state, tokens),
+    origin_map = stats::setNames(origin, tokens),
+    both       = names_in_both(cran_db_path, bioc_db_path),
+    n_cran     = maps$n_cran,
+    n_bioc     = maps$n_bioc)
+}
+
+# The lowercased names of the packages that have been on both CRAN and
+# Bioconductor: in both ledger tables, spelled the same. rpf on CRAN and RPF on
+# Bioconductor are two packages. So are the two named NADIA, but Bioconductor's
+# came in 2026, after the last c2d4u build, so it has no r-bioc-nadia.
+names_in_both <- function(cran_db_path, bioc_db_path) {
+  con <- DBI::dbConnect(RSQLite::SQLite(), cran_db_path)
+  on.exit(DBI::dbDisconnect(con), add = TRUE)
+  DBI::dbExecute(con, "ATTACH DATABASE ? AS bioc", params = list(bioc_db_path))
+  DBI::dbGetQuery(con, "
+    SELECT name_lower FROM cran_names_all JOIN bioc.bioc_names_all USING (name_lower)
+     WHERE cran_names_all.canonical_name = bioc_names_all.canonical_name")$name_lower
 }
 
 # The degrade resolver: every lookup misses, so cran/bioc tokens fall back to the
@@ -142,6 +162,10 @@ parse_views_packages <- function(views_text) {
 # `maps$state_map`, keyed by the lowercased token). A cran/bioc token absent from
 # the ledger keeps canonical = token and identity_state = NA (honest unknown);
 # origin='other' keeps canonical = NA and identity_state = NA (off the leaderboard).
+# A package that moved between CRAN and Bioconductor (`maps$both`) can have
+# r-cran- and r-bioc- binaries. All of them are kept under its one token, and
+# its origin is then where the ledger has it now (`maps$origin_map`), not the
+# prefix. So pass all the binary names of a roster at once.
 resolve_identities <- function(binary_names, maps) {
   name_map  <- maps$name_map  %||% stats::setNames(character(0), character(0))
   state_map <- maps$state_map %||% stats::setNames(character(0), character(0))
@@ -167,17 +191,22 @@ resolve_identities <- function(binary_names, maps) {
   df <- data.frame(binary_name = bn, package = token, origin = pref,
                    canonical_name = canonical, identity_state = state,
                    stringsAsFactors = FALSE)
-  # Keep one row per package token, preferring cran > bioc > other, preserving
-  # first-appearance order (a plain order()+!duplicated() would sort alphabetically
-  # and break callers that rely on input order).
+  # Keep one row per package token, preferring cran > bioc > other (or, for a
+  # package that moved, its cran and bioc rows), preserving first-appearance
+  # order (a plain order()+!duplicated() would sort alphabetically and break
+  # callers that rely on input order).
   rankv <- match(df$origin, c("cran", "bioc", "other"))
+  moved <- intersect(intersect(df$package[pref == "cran"], df$package[pref == "bioc"]), maps$both)
   unique_tokens <- unique(df$package)
   keep_rows <- integer(0)
   for (t in unique_tokens) {
     mask <- df$package == t
-    best_idx <- which(mask)[which.min(rankv[mask])]
+    best_idx <- if (t %in% moved) which(mask & pref != "other")
+                else which(mask)[which.min(rankv[mask])]
     keep_rows <- c(keep_rows, best_idx)
   }
+  now <- df$package %in% moved
+  df$origin[now] <- unname(maps$origin_map[df$package[now]])
   df <- df[keep_rows, , drop = FALSE]
   rownames(df) <- NULL
   df
@@ -1015,9 +1044,8 @@ build_roster <- function(entries, maps) {
   d <- dedup_releases(entries)
   if (nrow(d) == 0L) return(.empty_releases())
   ident <- resolve_identities(d$binary_name, maps)  # drops toolchain, one origin per token
-  # Note: resolve_identities keeps one binary per package token (cran > bioc >
-  # other). If the same token exists under two prefixes (rare; CRAN/Bioc names
-  # are mostly disjoint), the losing binary is dropped and its counts are not
+  # Note: of two packages that only share a name, resolve_identities keeps one
+  # binary (cran > bioc > other); the other is dropped and its counts are not
   # summed under that token.
   ib <- match(d$binary_name, ident$binary_name)
   keep <- !is.na(ib)

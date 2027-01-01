@@ -16,8 +16,9 @@
 # asked again before they count as never downloaded), are fetched in full;
 # their days before the window (through the package's edge, for a package
 # this run does not refresh) are added to the stored history, which never
-# held them. All network and gh access is behind the injectable `io` so
-# run_update runs fully offline in tests.
+# held them. The roster itself grows only by releases of packages that moved
+# between CRAN and Bioconductor (add_moved). All network and gh access is behind
+# the injectable `io` so run_update runs fully offline in tests.
 
 if (!exists("SHARD_PREFIX")) source(file.path("scripts", "config.R"))
 if (!exists("build_roster")) source(file.path("scripts", "helpers.R"))
@@ -323,8 +324,27 @@ load_history <- function(out_dir, recent_path) {
   rbind(h, rec[!have, , drop = FALSE])
 }
 
-# Refresh canonical_name / identity_state on every roster row from the ledger
-# (NULL on degrade: persisted identity is then kept as it is).
+# Add the releases of packages that moved between CRAN and Bioconductor that the
+# roster lacks. Such a package (ledger$both) can have r-cran- and r-bioc-
+# binaries, and a roster built before both were counted has one kind. Every
+# archive is asked for the names the roster has no release of there. The
+# releases it returns start unfetched, so this run fetches their whole history.
+# A name whose query failed is asked again next month.
+add_moved <- function(io, roster, ledger) {
+  pkgs <- intersect(roster$package[roster$origin != "other"], ledger$both)
+  kinds <- sprintf("r-%s-%s", rep(c("cran", "bioc"), each = length(pkgs)), pkgs)
+  enabled <- Filter(function(a) isTRUE(a$enabled), ARCHIVES)
+  found <- do.call(rbind, lapply(enabled, function(a)
+    enumerate_names(io$fetch_many, setdiff(kinds, roster$binary_name[roster$archive == a$key]), a)))
+  add <- build_roster(found, ledger)
+  if (nrow(add) > 0L)
+    message(sprintf("added to the roster: %d release(s) of %s", nrow(add),
+                    paste(sort(unique(add$binary_name)), collapse = ", ")))
+  rbind(roster, add[names(roster)])
+}
+
+# Refresh origin, canonical_name and identity_state on every roster row from the
+# ledger (NULL on degrade: persisted identity is then kept as it is).
 enrich_roster <- function(roster, ledger) {
   if (is.null(ledger) || nrow(roster) == 0L) return(roster)
   ident <- resolve_identities(roster$binary_name, ledger)
@@ -551,6 +571,15 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
     return(no_op(sprintf("nothing is settled past counted_through %s (last settled day %s)",
                          ct_prev, settled)))
 
+  # Identity from the ledger (size-gated). On any failure DEGRADE honestly:
+  # keep the persisted identity, never abort and never drop a row.
+  ledger <- tryCatch(load_gated_maps(io, live_floor, bioc_floor), error = function(e) {
+    message("identity ledger unavailable (", conditionMessage(e),
+            "); keeping the roster's persisted origin, canonical_name and identity_state")
+    NULL
+  })
+  roster <- enrich_roster(add_moved(io, roster, ledger), ledger)
+
   plan <- update_plan(roster, ct_prev, prev_edges, settled, floor_all, prev_floors)
   message(sprintf(paste0("counted through %s, settled through %s: %d window and %d full-history ",
                          "releases (%d of them answered empty once before); excluded %d never ",
@@ -748,15 +777,6 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
   }
   roster <- mark(roster, plan$w, w)
   roster <- mark(roster, plan$f, f)
-
-  # Identity from the ledger (size-gated). On any failure DEGRADE honestly:
-  # keep the persisted identity, never abort and never drop a row.
-  ledger <- tryCatch(load_gated_maps(io, live_floor, bioc_floor), error = function(e) {
-    message("identity ledger unavailable (", conditionMessage(e),
-            "); keeping the roster's persisted canonical_name and identity_state")
-    NULL
-  })
-  roster <- enrich_roster(roster, ledger)
 
   # package_edges: held packages keep their edge; a package refreshed only up
   # to a T_eff before counted_through gets T_eff. Listed only while the edge
