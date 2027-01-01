@@ -48,17 +48,24 @@ lp_names <- function(url, roster) {
   published_json(roster[asked & roster$binary_name == url_param(url, "binary_name"), ])
 }
 
+cran_only <- function(roster) {
+  dir.create(d <- tempfile("ledger-"))
+  r <- roster[!duplicated(roster$package), ]
+  mk_ledger_dbs(d, cran = stats::setNames(r$canonical_name, r$package))
+}
+
 # fake_io over the release in `pub`, with Launchpad answering from `lp` and, when
 # asked for a binary name, from `roster`.
 # pool_fail and serial_fail are predicates on a url: TRUE fails that request in
 # the pool (io$fetch_many) or serially (io$fetch). io$log$seq records every
 # request in order as "many <url>" or "fetch <url>"; io$log$batches holds the
 # urls of each fetch_many call and io$log$deadlines the deadline it was given.
-# on_many(urls) runs before each pooled call, so a test can move its clock.
+# on_many(urls) runs before each pooled call, so a test can move its clock. The
+# name lists (`ledger`) have the packages of `roster`, all of them on CRAN only.
 lp_io <- function(pub, roster, lp, now = NOW_STD, page = PAGE_SIZE,
                   pool_fail = function(u) FALSE, serial_fail = function(u) FALSE,
-                  on_many = function(urls) NULL, ...) {
-  io <- fake_io(pub, now = now, ...)
+                  on_many = function(urls) NULL, ledger = cran_only(roster), ...) {
+  io <- fake_io(pub, now = now, ledger = ledger, ...)
   log <- new.env(parent = emptyenv())
   log$seq <- character(0); log$batches <- list(); log$deadlines <- list()
   answer <- function(url)
@@ -143,10 +150,12 @@ expect_nothing_written <- function(out, pub) {
                      unname(tools::md5sum(file.path(pub, f))), info = f)
 }
 
-# run_update with its messages and stdout collected into the result.
-run_q <- function(...) {
+# run_update with its messages and stdout collected into the result. Name lists
+# of any size will do.
+run_q <- function(..., live_floor = 0L, bioc_floor = 0L) {
   msgs <- character(0)
-  txt <- utils::capture.output(res <- withCallingHandlers(run_update(...),
+  txt <- utils::capture.output(res <- withCallingHandlers(
+    run_update(..., live_floor = live_floor, bioc_floor = bioc_floor),
     message = function(m) {
       msgs <<- c(msgs, sub("\n$", "", conditionMessage(m))); invokeRestart("muffleMessage")
     }))
@@ -1661,6 +1670,18 @@ test_that("reclassify_only republishes a legacy release without passing it off a
   expect_error(run_q(lp_io(out, w$roster, w$lp), withr::local_tempdir()), "not a summed history")
 })
 
+test_that("reclassify_only does not call a release complete that was published as not complete", {
+  pub <- withr::local_tempdir(); out <- withr::local_tempdir()
+  w <- std_world()
+  led <- mk_ledger_dbs(withr::local_tempdir(), cran = c(zoo = "zoo", abc = "abc"))
+  for (complete in c(FALSE, TRUE)) {
+    seed_world(pub, w$roster, w$lp, E_STD, extra = list(complete = complete))
+    res <- run_q(fake_io(pub, ledger = led, now = NOW_STD), out, reclassify_only = TRUE,
+                 live_floor = 1L, bioc_floor = 0L)
+    expect_identical(res$manifest$complete, complete)
+  }
+})
+
 test_that("reclassify_only errors when there is no existing roster to reclassify", {
   pub <- withr::local_tempdir(); out <- withr::local_tempdir()
   expect_error(
@@ -1749,6 +1770,11 @@ moved_world <- function() {
       states = c(qvalue = "archived", icens = "archived"), bioc_states = c(qvalue = "live")))
 }
 roster_of <- function(dir) load_releases(file.path(dir, "c2d4u-downloads-recent.db"))
+# Publish the seeded releases of a moved_world and return the manifest.
+seed_world_manifest <- function(pub, w) {
+  seed_world(pub, w$seeded, w$lp, E_STD)
+  read_manifest(pub)
+}
 
 test_that("the Bioconductor releases of a package that moved are found and counted, each once", {
   pub <- withr::local_tempdir(); out <- withr::local_tempdir()
@@ -1823,30 +1849,70 @@ test_that("each archive is asked only for the names of a moved package the roste
   expect_length(asked, 10L)
 })
 
-test_that("a name whose query failed is asked again next month, and its history added then", {
-  pub <- withr::local_tempdir(); out <- withr::local_tempdir(); nxt <- withr::local_tempdir()
+test_that("a name whose query failed or came back short is asked again, and nothing says complete", {
   w <- moved_world()
-  seed_world(pub, w$seeded, w$lp, E_STD)
-  lost <- lp_name_query_url(ARCHIVES[[3]], "r-bioc-qvalue")
-  res <- run_q(lp_io(pub, w$roster, w$lp, ledger = w$ledger, pool_fail = function(u) u == lost), out,
-               live_floor = 1L, bioc_floor = 1L)
-  expect_true(any(grepl("c2d4u: 1 of 2 candidate names failed (r-bioc-qvalue)", res$messages, fixed = TRUE)))
-  expect_identical(history_of(out), truth_daily(w$lp, w$roster, "2026-10-01",
-                                                pubs = setdiff(w$roster$pub_id, 20L)))
-  publish(out, pub)
-  run_q(lp_io(pub, w$roster, w$lp, now = t_at("2026-11-03"), ledger = w$ledger), nxt,
-        live_floor = 1L, bioc_floor = 1L)
-  expect_identical(history_of(nxt), truth_daily(w$lp, w$roster, "2026-11-01"))
+  # without the release nobody downloaded, whose empty answer is not complete either
+  w$roster <- w$roster[w$roster$pub_id != 24L, ]
+  name <- lp_name_query_url(ARCHIVES[[3]], "r-bioc-qvalue")
+  for (how in c("fails", "is short")) {
+    pub <- withr::local_tempdir(); out <- withr::local_tempdir(); nxt <- withr::local_tempdir()
+    expect_true(seed_world_manifest(pub, w)$complete)
+    io <- lp_io(pub, w$roster, w$lp, ledger = w$ledger,
+                pool_fail = function(u) how == "fails" && u == name)
+    many <- io$fetch_many
+    short <- published_json(w$roster[w$roster$pub_id == 20L, ], total_size = 40L)
+    if (how == "is short")
+      io$fetch_many <- function(urls, deadline = Inf) {
+        got <- many(urls, deadline)
+        got[urls == name] <- short
+        got
+      }
+    res <- run_q(io, out, live_floor = 1L, bioc_floor = 1L)
+    expect_match(res$stdout, "^::warning::.*r-bioc-qvalue in c2d4u($|[^0-9])", all = FALSE, info = how)
+    expect_false(res$manifest$complete, info = how)
+    expect_false(read_manifest(out)$complete, info = how)
+    expect_identical(res$manifest$unfetched_releases, 0L)
+    expect_false(20L %in% roster_of(out)$pub_id, info = how)
+    expect_identical(history_of(out), truth_daily(w$lp, w$roster, "2026-10-01",
+                                                  pubs = setdiff(w$roster$pub_id, 20L)))
+    publish(out, pub)
+    res <- run_q(lp_io(pub, w$roster, w$lp, now = t_at("2026-11-03"), ledger = w$ledger), nxt,
+                 live_floor = 1L, bioc_floor = 1L)
+    expect_identical(history_of(nxt), truth_daily(w$lp, w$roster, "2026-11-01"))
+    expect_true(res$manifest$complete, info = how)
+    expect_false(any(grepl("::warning::", res$stdout, fixed = TRUE)), info = how)
+  }
 })
 
-test_that("without the name lists the roster stays as it is", {
+test_that("a run that counts nothing new does not call a release whole that lacks releases", {
+  # Nothing was downloaded after E, so the run stops before it counts what the
+  # names brought in; a changed description still publishes the old manifest.
+  w <- moved_world()
+  w$lp <- w$lp[w$lp$day <= E_STD, ]
+  csv <- withr::local_tempfile(fileext = ".csv")
+  writeLines(sub("One row per package", "One row for each package", readLines(DICTIONARY_CSV)), csv)
+  run <- function(...) {
+    pub <- withr::local_tempdir(); out <- withr::local_tempdir()
+    expect_true(seed_world_manifest(pub, w)$complete)
+    run_q(lp_io(pub, w$roster, w$lp, ledger = w$ledger, ...), out, live_floor = 1L, bioc_floor = 1L,
+          dictionary = csv)
+  }
+  for (res in list(run(), run(pool_fail = is_name_query))) {
+    expect_true(res$publish)
+    expect_identical(res$changed_shards, "c2d4u-downloads-summary.db")
+    expect_false(res$manifest$complete)
+  }
+})
+
+test_that("without the name lists the roster stays as it is, and the release is not complete", {
   pub <- withr::local_tempdir(); out <- withr::local_tempdir()
   w <- moved_world()
-  seed_world(pub, w$seeded, w$lp, E_STD)
+  expect_true(seed_world_manifest(pub, w)$complete)
   io <- lp_io(pub, w$roster, w$lp, fail_identity = TRUE)
-  run_q(io, out, live_floor = 1L, bioc_floor = 1L)
+  res <- run_q(io, out, live_floor = 1L, bioc_floor = 1L)
   expect_false(any(is_name_query(requested(io))))
   expect_setequal(roster_of(out)$pub_id, w$seeded$pub_id)
+  expect_false(res$manifest$complete)
 })
 
 # --- the backfill and the update build on each other --------------------------

@@ -90,6 +90,8 @@ parse_arch <- function(distro_arch_series_link) {
          basename(distro_arch_series_link))
 }
 
+# One getPublishedBinaries page: its entries, the next page's url (NA on the
+# last) and total (see page_total).
 parse_published_page <- function(txt) {
   j <- jsonlite::fromJSON(txt, simplifyVector = TRUE)
   e <- j$entries
@@ -109,12 +111,19 @@ parse_published_page <- function(txt) {
       stringsAsFactors = FALSE)
   }
   nl <- j$next_collection_link
-  list(entries = entries, next_link = if (is.null(nl)) NA_character_ else as.character(nl))
+  list(entries = entries, next_link = if (is.null(nl)) NA_character_ else as.character(nl),
+       total = page_total(j))
+}
+
+# The size of the whole collection Launchpad reports on a page, NA when the page
+# does not carry it.
+page_total <- function(j) {
+  total <- suppressWarnings(as.numeric(j$total_size))
+  if (length(total) == 1L) total else NA_real_
 }
 
 # One getDownloadCounts page: its rows, the next page's url (NA on the last)
-# and total, the size of the whole collection Launchpad reports on every page
-# (NA when the page does not carry it).
+# and total (see page_total).
 parse_counts_page <- function(txt) {
   j <- jsonlite::fromJSON(txt, simplifyVector = TRUE)
   e <- j$entries
@@ -130,9 +139,8 @@ parse_counts_page <- function(txt) {
       stringsAsFactors = FALSE)
   }
   nl <- j$next_collection_link
-  total <- suppressWarnings(as.numeric(j$total_size))
   list(rows = rows, next_link = if (is.null(nl)) NA_character_ else as.character(nl),
-       total = if (length(total) == 1L) total else NA_real_)
+       total = page_total(j))
 }
 
 # Whether the rows one item's pages returned are all of it, and each once: a
@@ -613,6 +621,8 @@ verify_release <- function(out_dir, prev_manifest, require_fingerprints = TRUE) 
 #   integrity core     summary_integrity_core(summary_path) at top level, with
 #                      complete = a summed history, no unfetched release, no
 #                      release answered empty only once and no held package.
+#                      The update makes it FALSE when it could not ask for every
+#                      name of the packages that moved (add_moved).
 # package_edges, unfetched_releases, empty_once_releases, detected_gaps and
 # the refetch floors have no default: a republish (a reclassify) must carry
 # forward what the previous manifest says. An empty default would publish a
@@ -993,11 +1003,12 @@ candidate_binary_names <- function(cran_names, archive_names, bioc_names = chara
 }
 
 # Enumerate every candidate name for one archive via the per-name filtered query
-# through `fetch_many` (concurrent). Names that 503 or 404 contribute no rows,
-# so the names whose query failed are counted in the log (the first ten by
-# name): without it a Launchpad outage during the enumerate would shrink the
-# roster silently. Returns entries tagged with the archive key
-# (empty-with-archive if none).
+# through `fetch_many` (concurrent). Names that 503 or 404, or whose answer is
+# shorter than it says, contribute no rows, so the names whose query failed are
+# counted in the log (the first ten by name): without it a Launchpad outage
+# during the enumerate would shrink the roster silently. Returns entries tagged
+# with the archive key (empty-with-archive if none); their attribute "failed"
+# holds the names whose query failed.
 enumerate_names <- function(fetch_many, candidates, archive, batch = ENUM_BATCH) {
   empty <- cbind(archive = character(0),
     data.frame(pub_id = integer(0), binary_name = character(0),
@@ -1018,8 +1029,9 @@ enumerate_names <- function(fetch_many, candidates, archive, batch = ENUM_BATCH)
                         if (length(failed) > 10L) ", ..." else "")
   message(sprintf("enumerate %s: %d of %d candidate names failed%s",
                   archive$key, length(failed), length(candidates), shown))
-  if (length(acc) == 0L) return(empty)
-  cbind(archive = archive$key, do.call(rbind, acc), stringsAsFactors = FALSE)
+  found <- if (length(acc) == 0L) empty
+           else cbind(archive = archive$key, do.call(rbind, acc), stringsAsFactors = FALSE)
+  structure(found, failed = failed)
 }
 
 # EVEN sharding by row index modulo N (first-letter buckets are very uneven).

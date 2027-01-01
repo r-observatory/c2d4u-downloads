@@ -329,26 +329,35 @@ load_history <- function(out_dir, recent_path) {
 # binaries, and a roster built before both were counted has one kind. Every
 # archive is asked for the names the roster has no release of there. The
 # releases it returns start unfetched, so this run fetches their whole history.
-# A name whose query failed is asked again next month.
+# A name whose query failed is asked again next month. Returns the roster and,
+# as `failed`, whether any did or nothing could be asked without the ledger: a
+# package may then be known only in part.
 add_moved <- function(io, roster, ledger) {
   pkgs <- intersect(roster$package[roster$origin != "other"], ledger$both)
   kinds <- sprintf("r-%s-%s", rep(c("cran", "bioc"), each = length(pkgs)), pkgs)
   enabled <- Filter(function(a) isTRUE(a$enabled), ARCHIVES)
-  found <- do.call(rbind, lapply(enabled, function(a)
-    enumerate_names(io$fetch_many, setdiff(kinds, roster$binary_name[roster$archive == a$key]), a)))
-  add <- build_roster(found, ledger)
+  found <- lapply(enabled, function(a)
+    enumerate_names(io$fetch_many, setdiff(kinds, roster$binary_name[roster$archive == a$key]), a))
+  failed <- unlist(lapply(seq_along(enabled), function(k)
+    sprintf("%s in %s", attr(found[[k]], "failed"), enabled[[k]]$key)))
+  if (length(failed))
+    cat(sprintf(paste0("::warning::c2d4u: no whole answer from Launchpad for %s; the release is ",
+                       "not complete, and the next run asks again\n"), paste(failed, collapse = ", ")))
+  add <- build_roster(do.call(rbind, found), ledger)
   if (nrow(add) > 0L)
     message(sprintf("added to the roster: %d release(s) of %s", nrow(add),
                     paste(sort(unique(add$binary_name)), collapse = ", ")))
-  rbind(roster, add[names(roster)])
+  list(roster = rbind(roster, add[names(roster)]), failed = is.null(ledger) || length(failed) > 0L)
 }
 
 # Refresh origin, canonical_name and identity_state on every roster row from the
-# ledger (NULL on degrade: persisted identity is then kept as it is).
+# ledger (NULL on degrade: persisted identity is then kept as it is). Matched by
+# package, so that its releases share one origin also when the ledger no longer
+# has it in both lists and resolve_identities keeps one kind of its binaries.
 enrich_roster <- function(roster, ledger) {
   if (is.null(ledger) || nrow(roster) == 0L) return(roster)
   ident <- resolve_identities(roster$binary_name, ledger)
-  ib <- match(roster$binary_name, ident$binary_name)
+  ib <- match(roster$package, ident$package)
   ok <- !is.na(ib)
   roster$origin[ok]         <- ident$origin[ib[ok]]
   roster$canonical_name[ok] <- ident$canonical_name[ib[ok]]
@@ -578,7 +587,11 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
             "); keeping the roster's persisted origin, canonical_name and identity_state")
     NULL
   })
-  roster <- enrich_roster(add_moved(io, roster, ledger), ledger)
+  moved <- add_moved(io, roster, ledger)
+  # The published release lacks what was found just now, and may lack what was
+  # not answered: a run that republishes its manifest must not call it complete.
+  if (moved$failed || nrow(moved$roster) > nrow(roster)) prev$complete <- FALSE
+  roster <- enrich_roster(moved$roster, ledger)
 
   plan <- update_plan(roster, ct_prev, prev_edges, settled, floor_all, prev_floors)
   message(sprintf(paste0("counted through %s, settled through %s: %d window and %d full-history ",
@@ -834,6 +847,7 @@ run_update <- function(io, out_dir, reclassify_only = FALSE, deadline_min = DEAD
                            unfetched_releases = unfetched, empty_once_releases = empty_once,
                            detected_gaps = all_gaps, refetch_from = floors$all,
                            package_refetch_from = floors$packages)
+  if (moved$failed) out$complete <- FALSE
   write_manifest(manifest_path, out)
   write_release_notes(file.path(out_dir, "release_notes.md"), out)
   write_upload_list(out_dir, ex$files)
@@ -928,6 +942,8 @@ run_reclassify <- function(io, out_dir, prev, roster, summed, t0, live_floor, bi
                            refetch_from = prev$refetch_from,
                            package_refetch_from = prev$package_refetch_from %||% list(),
                            history_method = if (summed) HISTORY_METHOD else NULL)
+  # Nothing was fetched, so a release that was not complete still is not.
+  if (isFALSE(prev$complete)) out$complete <- FALSE
   write_manifest(file.path(out_dir, "manifest.json"), out)
   write_release_notes(file.path(out_dir, "release_notes.md"), out)
   write_upload_list(out_dir, ex$files)

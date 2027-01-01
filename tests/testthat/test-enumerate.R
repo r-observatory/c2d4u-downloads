@@ -1,6 +1,6 @@
 test_that("paginate follows next_link and stops on NULL fetch", {
   page1 <- paste(readLines(fixture_path("published_page.json"), warn = FALSE), collapse = "\n")
-  page2 <- '{"start":1,"total_size":2,"entries":[{"self_link":".../+binarypub/999","binary_package_name":"r-cran-zoo","binary_package_version":"1.8","source_package_name":"zoo","distro_arch_series_link":"https://api.launchpad.net/1.0/ubuntu/jammy/amd64","status":"Published","date_published":"2023-01-01T00:00:00+00:00"}]}'
+  page2 <- '{"start":1,"total_size":3,"entries":[{"self_link":".../+binarypub/999","binary_package_name":"r-cran-zoo","binary_package_version":"1.8","source_package_name":"zoo","distro_arch_series_link":"https://api.launchpad.net/1.0/ubuntu/jammy/amd64","status":"Published","date_published":"2023-01-01T00:00:00+00:00"}]}'
   seen <- 0L
   fetch <- function(url) { seen <<- seen + 1L; if (seen == 1L) page1 else page2 }
   df <- paginate(fetch, "URL1", parse_published_page, "entries")

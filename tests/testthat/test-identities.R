@@ -60,6 +60,16 @@ test_that("a package that moved but has binaries of one kind keeps the origin of
                    "r-cran-gpls")
 })
 
+test_that("a package that leaves one of the lists keeps one origin in all its releases", {
+  roster <- mk_roster(c("r-cran-rbgl", "r-bioc-rbgl", "r-bioc-limma"))
+  roster$origin <- "bioc"
+  out <- enrich_roster(roster, mk_maps(c(rbgl = "RBGL", limma = "limma"), c(rbgl = "archived")))
+  expect_identical(out$binary_name, roster$binary_name)
+  expect_identical(out$origin, c("cran", "cran", "bioc"))
+  expect_identical(out$canonical_name, c("RBGL", "RBGL", "limma"))
+  expect_identical(out$identity_state, c("archived", "archived", NA))
+})
+
 test_that("build_roster carries origin, canonical_name, and identity_state", {
   ent <- data.frame(
     archive = "c2d4u4.0+", binary_name = "r-cran-mass", version = "7.3", pub_id = 5L,

@@ -41,12 +41,15 @@ test_that("parse_published_page yields typed rows and the next link", {
   expect_identical(p$entries$binary_name[1], "r-cran-ggplot2")
   expect_identical(p$entries$arch, c("amd64", "s390x"))
   expect_match(p$next_link, "ws.start=1")
+  expect_identical(p$total, 3)
 })
 
 test_that("parse_published_page returns NA next_link when absent", {
   p <- parse_published_page('{"start":0,"total_size":0,"entries":[]}')
   expect_identical(nrow(p$entries), 0L)
   expect_true(is.na(p$next_link))
+  expect_identical(p$total, 0)
+  expect_true(is.na(parse_published_page('{"start":0,"entries":[]}')$total))
 })
 
 test_that("parse_counts_page yields day/count rows", {

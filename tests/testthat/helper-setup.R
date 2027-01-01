@@ -128,8 +128,8 @@ counts_json <- function(binary_name, version, day, count, next_link = NULL,
 }
 
 # The getPublishedBinaries page body for the roster rows `rel`, each published
-# for amd64.
-published_json <- function(rel) {
+# for amd64. total_size is the size of the whole collection.
+published_json <- function(rel, total_size = nrow(rel)) {
   n <- nrow(rel)
   entries <- data.frame(
     self_link = sprintf("https://api.launchpad.net/1.0/x/+binarypub/%d", rel$pub_id),
@@ -137,7 +137,7 @@ published_json <- function(rel) {
     distro_arch_series_link = rep("https://api.launchpad.net/1.0/ubuntu/jammy/amd64", n),
     status = rep("Published", n), date_published = rep("2023-10-17T00:00:00+00:00", n),
     stringsAsFactors = FALSE)
-  as.character(jsonlite::toJSON(list(start = 0L, total_size = n, entries = entries),
+  as.character(jsonlite::toJSON(list(start = 0L, total_size = total_size, entries = entries),
                                 auto_unbox = TRUE))
 }
 
