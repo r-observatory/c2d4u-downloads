@@ -25,10 +25,9 @@ The history begins on 2011-05-30.
 - `c2d4u-downloads-summary.db`: the summary table only.
 - `manifest.json`: coverage and freshness metadata, including `counted_through`, `history_method`, `known_gaps`, `package_edges`, `refetch_from`, `package_refetch_from`, `unfetched_releases`, `empty_once_releases`, `coverage_scope`, `complete`, and a `sha256` for every database asset.
 
-`c2d4u-roster.db` on the same release is left over from July 2026 and no longer
-updated; the roster is in the recent file. The other releases of this repository
-are snapshots from before the history was rebuilt in September 2026, and their
-counts are too low for some packages. Use `current`.
+The other releases of this repository are snapshots from before the history was
+rebuilt in September 2026, and their counts are too low for some packages. Use
+`current`.
 
 The tables:
 
